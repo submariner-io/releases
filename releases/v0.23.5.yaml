@@ -2,7 +2,7 @@
 version: v0.23.5
 name: 0.23.5
 branch: release-0.23
-status: installers
+status: released
 components:
   shipyard: cf272948d2ba86780b82b608a7b28f93af4555db
   admiral: 2e75c52d4cb08a70dd25b7f46651b404f92b08f7
@@ -10,3 +10,5 @@ components:
   lighthouse: 20deecd1d9d839244c4847308c6ad0b2d07039e6
   submariner: d6a85d7f11bfff1fba80c723e661cf898cc41580
   submariner-operator: 65f982e329457880060bcaf6f581dd70122b6931
+  subctl: acc1f4625a118c52027febde05c12070dbdaaf67
+  submariner-charts: 0829c17084f2f30c0fc6d2c8fcab74e96ddde21d
