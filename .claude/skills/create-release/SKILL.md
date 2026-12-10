@@ -356,11 +356,13 @@ if [ "$READY" = true ] && [ "$STATUS_ONLY" = false ]; then
             echo "  ${REPO}: $(echo "$RUN" | jq -r '"\(.displayTitle // "release"): \(.status)/\(.conclusion // "—")"' 2>/dev/null || echo "unknown")"
         fi
     done
+    # verify-images projects: project quay tags + (z-stream) operator tip image
+    # that make release will pin next (#1569). Do not advance without the latter.
     if "$SCRIPTS/verify-images.sh" "$ORG" "$VERSION" "projects" "$RELEASE_FILE"; then
-        echo ">>> Images verified. Advancing to installers..."
+        echo ">>> Images verified (projects + operator tip). Advancing to installers..."
         make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
     else
-        echo "WAITING: Project images not yet on quay.io."
+        echo "WAITING: Project and/or operator tip images not yet on quay.io."
     fi
 fi
 ```
