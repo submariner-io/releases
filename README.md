@@ -9,10 +9,9 @@
 ## Pull requests that only change release manifests
 
 [submariner-bot](https://github.com/submariner-io/submariner-bot) auto-approves PRs
-whose changed files are all `releases/v*.yaml`, when the base branch is `devel` or
-`release-0.21` and newer (see [`.submarinerbot.yaml`](.submarinerbot.yaml)).
-Those PRs need only the bot's approval (plus required checks) to merge — no
-additional human approval.
+whose changed files are all `releases/v*.yaml` (see
+[`.submarinerbot.yaml`](.submarinerbot.yaml)). Those PRs need only the bot's
+approval (plus required checks) to merge — no additional human approval.
 
 To create or advance a release, simply run `make release VERSION='$semver'`, e.g.
 

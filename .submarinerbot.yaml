@@ -1,8 +1,7 @@
 ---
 # PRs that only change release manifests (releases/v*.yaml) are auto-approved by
-# submariner-bot on devel and release-0.21+ bases. Those PRs need only the bot's
-# approval (plus required checks) to merge.
+# submariner-bot. Those PRs need only the bot's approval (plus required checks)
+# to merge.
 auto-approve:
   only-paths:
     - "releases/v*.yaml"
-  min-release-branch: "0.21"
