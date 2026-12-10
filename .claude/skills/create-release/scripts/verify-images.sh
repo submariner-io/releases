@@ -51,6 +51,18 @@ case "$STAGE" in
             for IMAGE in lighthouse-agent lighthouse-coredns; do
                 check_image "$IMAGE" "${STABLE_BRANCH}-${LIGHTHOUSE_SHA}"
             done
+            # Pre-installers gate (#1569): make release will pin the operator tip next.
+            # That SHA is not in the YAML yet at status: projects — resolve tip and
+            # require its quay tag before opening the installers stage PR.
+            echo "--- Verifying operator image (pre-installers gate) ---"
+            OPERATOR_SHA=$(gh api "repos/${ORG}/submariner-operator/commits/${STABLE_BRANCH}" \
+                --jq '.sha' 2>/dev/null | cut -c1-12)
+            if [ -z "$OPERATOR_SHA" ] || [ "$OPERATOR_SHA" = "null" ]; then
+                echo "ERROR: Failed to resolve submariner-operator tip on ${STABLE_BRANCH}"
+                exit 1
+            fi
+            echo "  tip  submariner-operator@${STABLE_BRANCH} → ${OPERATOR_SHA}"
+            check_image "submariner-operator" "${STABLE_BRANCH}-${OPERATOR_SHA}"
         else
             for IMAGE in submariner-gateway submariner-route-agent submariner-globalnet \
                          lighthouse-agent lighthouse-coredns; do
