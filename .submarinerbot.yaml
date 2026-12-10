@@ -1,0 +1,7 @@
+---
+# PRs that only change release manifests (releases/v*.yaml) are auto-approved by
+# submariner-bot. Those PRs need only the bot's approval (plus required checks)
+# to merge.
+auto-approve:
+  only-paths:
+    - "releases/v*.yaml"
