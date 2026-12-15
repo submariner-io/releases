@@ -22,6 +22,18 @@ git checkout devel
 git pull
 ```
 
+**Which branch to check out.** Only an `rc0` starts on `devel`. Once the stable
+branch exists — and for every GA or z-release, which are created on it directly —
+check out `release-X.Y` instead:
+
+```bash
+git checkout release-0.25 && git pull
+```
+
+This matters: `make release` rebases the *current* branch onto `BASE_BRANCH`, so
+advancing a branched release from a `devel` checkout rewrites your local `devel`.
+The skill refuses to advance when the two disagree.
+
 ### Authentication
 
 ```bash
@@ -75,9 +87,12 @@ Claude Code session running.
 
 What happens automatically at each stage:
 
+Not every release visits all six stages — only an `rc0` passes through `branch`.
+A `-m0`, GA or z-release starts at `shipyard`.
+
 | Stage | What CI Does | What the Agent Does Next |
 |---|---|---|
-| branch | Creates `release-X.Y` branches in all repos | Verifies branches exist, advances to shipyard |
+| branch | Creates `release-X.Y` branches in `releases` + all 8 projects | Verifies all 9 branches exist, advances to shipyard |
 | shipyard | Tags Shipyard, creates Admiral dependency PR | Waits for Admiral PR to merge, advances to admiral |
 | admiral | Tags Admiral, creates 3 project dependency PRs | Waits for all 3 to merge, advances to projects |
 | projects | Tags 3 projects, creates Operator dependency PR | Waits for Operator PR to merge, advances to installers |
