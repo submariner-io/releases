@@ -133,19 +133,91 @@ PREREQ_FLAGS=""
 
 ## Step 3: Determine Current State
 
+Do **not** read `releases/v$VERSION.yaml` from the operator workspace. Discover
+state via the GitHub API only in this step (no clone). A disposable full clone
+is created later, only inside `run_make_release` (see below). Keep the API YAML
+in `$RELEASE_YAML_FILE` for `verify-images`.
+
 ```bash
-BRANCH_VAL="${STABLE_BRANCH}"
-STATUS=""
-if [ ! -f "$RELEASE_FILE" ]; then
-    echo "STATE: not-started"
+# Default base for not-started: stable branch if it exists, else devel (first rc0).
+# Fall back to devel only on a confirmed missing branch (404). Any other API
+# failure must stop — a transient error must not open stage PRs against devel.
+branch_lookup_err="$(mktemp)"
+if gh api "repos/${ORG}/releases/branches/${STABLE_BRANCH}" --jq '.name' \
+        >/dev/null 2>"${branch_lookup_err}"; then
+    BRANCH_VAL="${STABLE_BRANCH}"
+elif grep -qiE '404|Not Found|Branch not found' "${branch_lookup_err}"; then
+    BRANCH_VAL="devel"
 else
-    STATUS=$(grep '^status:' "$RELEASE_FILE" | awk '{print $2}')
-    BRANCH_VAL=$(grep '^branch:' "$RELEASE_FILE" | awk '{print $2}')
-    BRANCH_VAL="${BRANCH_VAL:-devel}"
+    echo "ERROR: Failed to look up branch ${STABLE_BRANCH} on ${ORG}/releases:"
+    cat "${branch_lookup_err}"
+    rm -f "${branch_lookup_err}"
+    exit 1
+fi
+rm -f "${branch_lookup_err}"
+
+BASE_BRANCH_ARG=""
+[ "$BRANCH_VAL" != "devel" ] && BASE_BRANCH_ARG="BASE_BRANCH=${BRANCH_VAL}"
+
+# Always clone upstream org repo — not the operator's origin (may be a fork).
+UPSTREAM_URL="https://github.com/${ORG}/releases.git"
+
+load_release_yaml_state() {
+    local yaml_path="$1"
+    STATUS=$(grep '^status:' "$yaml_path" | awk '{print $2}')
+    yaml_branch=$(grep '^branch:' "$yaml_path" | awk '{print $2}')
+    BRANCH_VAL="${yaml_branch:-$BRANCH_VAL}"
+    [ "$BRANCH_VAL" != "devel" ] && BASE_BRANCH_ARG="BASE_BRANCH=${BRANCH_VAL}"
+    [ "$BRANCH_VAL" = "devel" ] && BASE_BRANCH_ARG=""
     echo "STATE: $STATUS  BRANCH: $BRANCH_VAL"
     echo "---"
-    cat "$RELEASE_FILE"
+    cat "$yaml_path"
+}
+
+# Fetch release YAML from a ref into $2; stderr of gh api into $3. Returns 0 if non-empty.
+fetch_release_yaml() {
+    local ref="$1" out="$2" err="$3"
+    : >"$out"
+    if gh api "repos/${ORG}/releases/contents/${RELEASE_FILE}?ref=${ref}" \
+            --jq .content 2>"$err" | base64 --decode >"$out" \
+            && [ -s "$out" ]; then
+        return 0
+    fi
+    return 1
+}
+
+# Locate YAML (no clone). Stable may exist while an RC YAML still lives on devel.
+# Important: YAML may name branch: release-X.Y before that git branch exists
+# (first RC at status: branch). Do not clone here — wait for run_make_release.
+STATUS=""
+YAML_REF=""
+RELEASE_YAML_FILE=""
+yaml_api_err="$(mktemp)"
+yaml_tmp="$(mktemp)"
+if fetch_release_yaml "$BRANCH_VAL" "$yaml_tmp" "$yaml_api_err"; then
+    YAML_REF="$BRANCH_VAL"
+    RELEASE_YAML_FILE="$(mktemp "${HOME}/releases-yaml-${VERSION}.XXXXXX")"
+    cp "$yaml_tmp" "$RELEASE_YAML_FILE"
+    load_release_yaml_state "$RELEASE_YAML_FILE"
+elif grep -qiE '404|Not Found' "${yaml_api_err}" \
+        && [ "$BRANCH_VAL" != "devel" ] \
+        && fetch_release_yaml "devel" "$yaml_tmp" "$yaml_api_err"; then
+    YAML_REF="devel"
+    RELEASE_YAML_FILE="$(mktemp "${HOME}/releases-yaml-${VERSION}.XXXXXX")"
+    cp "$yaml_tmp" "$RELEASE_YAML_FILE"
+    load_release_yaml_state "$RELEASE_YAML_FILE"
+elif grep -qiE '404|Not Found' "${yaml_api_err}"; then
+    STATUS="not-started"
+    echo "STATE: not-started"
+else
+    echo "ERROR: Failed to read ${RELEASE_FILE} from ${ORG}/releases:"
+    cat "${yaml_api_err}"
+    rm -f "${yaml_api_err}" "${yaml_tmp}"
+    exit 1
 fi
+rm -f "${yaml_api_err}" "${yaml_tmp}"
+
+echo "BRANCH_VAL=${BRANCH_VAL} BASE_BRANCH_ARG=${BASE_BRANCH_ARG:-none} YAML_REF=${YAML_REF:-none}"
 ```
 
 Check for in-flight PRs and recent workflow runs:
@@ -166,14 +238,70 @@ gh run list --repo "${ORG}/releases" --workflow "release.yml" --limit 10 \
 
 After running the above, decide which state handler applies.
 
-Set `BASE_BRANCH_ARG` for use in all `make release` calls — required for z-releases and RCs after the stable branch exists:
+### Running `make release` safely (required)
+
+`scripts/release.sh` `sync_upstream` **rebases the current git branch** onto
+`BASE_BRANCH`, then force-pushes that tip as `releasing-${VERSION}`. Running
+`make release` from a long-lived `devel` checkout with `BASE_BRANCH=release-X.Y`
+replays devel-only commits onto the stable branch (contaminated stage PR; #1536).
+
+**Rule:** Always call `run_make_release` (never bare `make release` from the
+operator checkout). Each call uses a **fresh full clone** under `$HOME`
+(`mktemp -d`) of `${ORG}/releases` on a base branch that **exists**, runs
+`make release`, then deletes the clone. Do not reuse a cache directory (avoids
+stale untracked YAML, concurrent reset races, and accidental `reset --hard` of
+an operator checkout). Do not use `git worktree` — Dapper/Docker on macOS fails
+on `/tmp` mounts (`statfs`) and on worktree `.git` files (`gitfile`; #1559).
+
+**Clone base:** Prefer `BRANCH_VAL` when that branch exists on the remote;
+otherwise `YAML_REF` or `devel`. This matters for the first RC (`status:
+branch`): the YAML already says `branch: release-X.Y` but that git branch does
+not exist yet — Step 3 must not clone it, and `run_make_release` is only
+invoked once the branch exists (or for initiate on `devel`).
 
 ```bash
-BASE_BRANCH_ARG=""
-[ "$BRANCH_VAL" != "devel" ] && BASE_BRANCH_ARG="BASE_BRANCH=${BRANCH_VAL}"
+# Remote branch that exists for git clone / make release.
+resolve_make_base() {
+    local want="${BRANCH_VAL:-devel}"
+    if [ "$want" != "devel" ] \
+            && gh api "repos/${ORG}/releases/branches/${want}" --jq '.name' \
+                >/dev/null 2>&1; then
+        echo "$want"
+        return
+    fi
+    if [ -n "${YAML_REF}" ]; then
+        echo "$YAML_REF"
+        return
+    fi
+    echo "devel"
+}
+
+run_make_release() {
+    local start_dir base clone_dir name email rc
+    start_dir="$(pwd)"
+    base="$(resolve_make_base)"
+    # Fresh clone per invocation under $HOME (Dapper-friendly; not /tmp).
+    clone_dir="$(mktemp -d "${HOME}/releases-clone-${VERSION}.XXXXXX")"
+    echo ">>> Cloning ${UPSTREAM_URL} (${base}) → ${clone_dir}"
+    git clone --branch "${base}" --single-branch "${UPSTREAM_URL}" "${clone_dir}"
+    git -C "${clone_dir}" checkout -B "make-release-${VERSION}"
+    # Fresh clones lack local identity; copy from the operator checkout if set.
+    name="$(git config --get user.name 2>/dev/null || true)"
+    email="$(git config --get user.email 2>/dev/null || true)"
+    [ -n "${name}" ] && git -C "${clone_dir}" config user.name "${name}"
+    [ -n "${email}" ] && git -C "${clone_dir}" config user.email "${email}"
+    echo ">>> make release in fresh clone ${clone_dir} (base=${base})"
+    ( cd "${clone_dir}" && make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG )
+    rc=$?
+    rm -rf "${clone_dir}"
+    cd "${start_dir}"
+    return $rc
+}
 ```
 
----
+Use `run_make_release` in every stage handler below that advances the release.
+Pass `"$RELEASE_YAML_FILE"` to `verify-images.sh` for z-stream SHA lookups (the
+API copy from Step 3) — do not require a clone just to verify images.
 
 ## State Handlers
 
@@ -194,7 +322,7 @@ if [ "${OPEN_INIT_PR:-0}" -gt 0 ]; then
 fi
 
 echo ">>> Initiating release v${VERSION}..."
-make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
+run_make_release
 echo ">>> Initial release PR created. Waiting for CI + merge."
 ```
 
@@ -227,7 +355,7 @@ elif [ "$STATUS_ONLY" = true ]; then
     echo "STATUS: All branches exist. Run without --status to advance to shipyard."
 else
     echo ">>> All branches created. Advancing to shipyard..."
-    make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
+    run_make_release
 fi
 ```
 
@@ -260,7 +388,7 @@ if [ "$READY" = true ] && [ "$STATUS_ONLY" = false ]; then
     fi
     if "$SCRIPTS/verify-images.sh" "$ORG" "$VERSION" "shipyard"; then
         echo ">>> Images verified. Advancing to admiral..."
-        make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
+        run_make_release
     else
         echo "WAITING: Shipyard images not yet on quay.io."
     fi
@@ -309,7 +437,7 @@ if [ "$PROJECTS_READY" -eq "$PROJECTS_TOTAL" ] && [ "$STATUS_ONLY" = false ]; th
     fi
 
     echo ">>> All project dependency PRs merged. Advancing to projects..."
-    make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
+    run_make_release
 fi
 ```
 
@@ -356,9 +484,9 @@ if [ "$READY" = true ] && [ "$STATUS_ONLY" = false ]; then
             echo "  ${REPO}: $(echo "$RUN" | jq -r '"\(.displayTitle // "release"): \(.status)/\(.conclusion // "—")"' 2>/dev/null || echo "unknown")"
         fi
     done
-    if "$SCRIPTS/verify-images.sh" "$ORG" "$VERSION" "projects" "$RELEASE_FILE"; then
+    if "$SCRIPTS/verify-images.sh" "$ORG" "$VERSION" "projects" "$RELEASE_YAML_FILE"; then
         echo ">>> Images verified. Advancing to installers..."
-        make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
+        run_make_release
     else
         echo "WAITING: Project images not yet on quay.io."
     fi
@@ -410,9 +538,9 @@ if [ "$INST_READY" -eq "$INST_TOTAL" ] && [ "$STATUS_ONLY" = false ]; then
             echo "  ${REPO}: $(echo "$RUN" | jq -r '"\(.displayTitle // "release"): \(.status)/\(.conclusion // "—")"' 2>/dev/null || echo "unknown")"
         fi
     done
-    if "$SCRIPTS/verify-images.sh" "$ORG" "$VERSION" "installers" "$RELEASE_FILE"; then
+    if "$SCRIPTS/verify-images.sh" "$ORG" "$VERSION" "installers" "$RELEASE_YAML_FILE"; then
         echo ">>> Images verified. Advancing to released..."
-        make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
+        run_make_release
     else
         echo "WAITING: Installer images not yet on quay.io."
     fi
@@ -550,4 +678,5 @@ fi
 - CI typically takes 20-40 minutes per repo; full release takes 20-24 hours
 - A 10-minute `/loop` interval stays under GitHub API rate limits (~72 calls/hr vs 5000/hr)
 - Transient errors: skill reports and waits, next `/loop` tick retries. Persistent failures (CI blocked, do-release failed): human intervention required.
-- Helper scripts loaded from `devel` branch via worktree at `/tmp/releases-create-release-skill/`
+- Helper scripts (not `make release`) load from `devel` via worktree at `/tmp/releases-create-release-skill/` when the operator is not on `devel`
+- Stage advances: always `run_make_release` (fresh `$HOME` full clone per call) — see Step 3
