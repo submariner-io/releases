@@ -284,9 +284,17 @@ echo ""
 echo "--- Admiral dependency PR ---"
 ADMIRAL_PR_URL=$("$SCRIPTS/find-dep-pr.sh" "$ORG" "$VERSION" "$BRANCH_VAL" "shipyard" "admiral")
 READY=false
-if "$SCRIPTS/check-dep-pr.sh" "$ORG" "admiral" "$VERSION" "$BRANCH_VAL" "${ADMIRAL_PR_URL:-"-"}" $APPROVE_FLAG \
-   && "$SCRIPTS/verify-dep-on-branch.sh" "$ORG" admiral "$BRANCH_VAL" "${ADMIRAL_PR_URL:-"-"}"; then
-    READY=true
+if "$SCRIPTS/check-dep-pr.sh" "$ORG" "admiral" "$VERSION" "$BRANCH_VAL" "${ADMIRAL_PR_URL:-"-"}" $APPROVE_FLAG; then
+    # check-dep-pr.sh runs its own fallback search, so it can report MERGED while
+    # our URL is still empty — find-dep-pr.sh's primary query has no `|| true`
+    # under pipefail, so one transient gh failure returns nothing. Re-resolve
+    # first: verify-dep-on-branch.sh hard-errors on "-" and the stage would
+    # stall with no advance and no explanation. Same pattern in every stage.
+    [ -z "${ADMIRAL_PR_URL:-}" ] && \
+        ADMIRAL_PR_URL=$("$SCRIPTS/find-dep-pr.sh" "$ORG" "$VERSION" "$BRANCH_VAL" "shipyard" "admiral")
+    if "$SCRIPTS/verify-dep-on-branch.sh" "$ORG" admiral "$BRANCH_VAL" "${ADMIRAL_PR_URL:-"-"}"; then
+        READY=true
+    fi
 fi
 
 # Advance when ready
@@ -327,9 +335,12 @@ for REPO in cloud-prepare lighthouse submariner; do
     PR_URL=$("$SCRIPTS/find-dep-pr.sh" "$ORG" "$VERSION" "$BRANCH_VAL" "admiral" "$REPO")
     # Merged is not enough — the merge must also be on the branch tip's history,
     # since advance_to_projects records that branch HEAD. See "The SHA Gate".
-    if "$SCRIPTS/check-dep-pr.sh" "$ORG" "$REPO" "$VERSION" "$BRANCH_VAL" "${PR_URL:-"-"}" $APPROVE_FLAG \
-       && "$SCRIPTS/verify-dep-on-branch.sh" "$ORG" "$REPO" "$BRANCH_VAL" "${PR_URL:-"-"}"; then
-        PROJECTS_READY=$((PROJECTS_READY + 1))
+    if "$SCRIPTS/check-dep-pr.sh" "$ORG" "$REPO" "$VERSION" "$BRANCH_VAL" "${PR_URL:-"-"}" $APPROVE_FLAG; then
+        [ -z "${PR_URL:-}" ] && \
+            PR_URL=$("$SCRIPTS/find-dep-pr.sh" "$ORG" "$VERSION" "$BRANCH_VAL" "admiral" "$REPO")
+        if "$SCRIPTS/verify-dep-on-branch.sh" "$ORG" "$REPO" "$BRANCH_VAL" "${PR_URL:-"-"}"; then
+            PROJECTS_READY=$((PROJECTS_READY + 1))
+        fi
     fi
 done
 echo ""
@@ -368,9 +379,12 @@ echo ""
 echo "--- Operator dependency PR ---"
 OPERATOR_PR_URL=$("$SCRIPTS/find-dep-pr.sh" "$ORG" "$VERSION" "$BRANCH_VAL" "projects" "submariner-operator")
 READY=false
-if "$SCRIPTS/check-dep-pr.sh" "$ORG" "submariner-operator" "$VERSION" "$BRANCH_VAL" "${OPERATOR_PR_URL:-"-"}" $APPROVE_FLAG \
-   && "$SCRIPTS/verify-dep-on-branch.sh" "$ORG" submariner-operator "$BRANCH_VAL" "${OPERATOR_PR_URL:-"-"}"; then
-    READY=true
+if "$SCRIPTS/check-dep-pr.sh" "$ORG" "submariner-operator" "$VERSION" "$BRANCH_VAL" "${OPERATOR_PR_URL:-"-"}" $APPROVE_FLAG; then
+    [ -z "${OPERATOR_PR_URL:-}" ] && \
+        OPERATOR_PR_URL=$("$SCRIPTS/find-dep-pr.sh" "$ORG" "$VERSION" "$BRANCH_VAL" "projects" "submariner-operator")
+    if "$SCRIPTS/verify-dep-on-branch.sh" "$ORG" submariner-operator "$BRANCH_VAL" "${OPERATOR_PR_URL:-"-"}"; then
+        READY=true
+    fi
 fi
 
 # Advance: verify project releases published + images ready
@@ -423,9 +437,12 @@ for REPO in subctl submariner-charts; do
     echo ""
     echo "--- ${REPO} dependency PR ---"
     PR_URL=$("$SCRIPTS/find-dep-pr.sh" "$ORG" "$VERSION" "$BRANCH_VAL" "installers" "$REPO")
-    if "$SCRIPTS/check-dep-pr.sh" "$ORG" "$REPO" "$VERSION" "$BRANCH_VAL" "${PR_URL:-"-"}" $APPROVE_FLAG \
-       && "$SCRIPTS/verify-dep-on-branch.sh" "$ORG" "$REPO" "$BRANCH_VAL" "${PR_URL:-"-"}"; then
-        INST_READY=$((INST_READY + 1))
+    if "$SCRIPTS/check-dep-pr.sh" "$ORG" "$REPO" "$VERSION" "$BRANCH_VAL" "${PR_URL:-"-"}" $APPROVE_FLAG; then
+        [ -z "${PR_URL:-}" ] && \
+            PR_URL=$("$SCRIPTS/find-dep-pr.sh" "$ORG" "$VERSION" "$BRANCH_VAL" "installers" "$REPO")
+        if "$SCRIPTS/verify-dep-on-branch.sh" "$ORG" "$REPO" "$BRANCH_VAL" "${PR_URL:-"-"}"; then
+            INST_READY=$((INST_READY + 1))
+        fi
     fi
 done
 echo ""
