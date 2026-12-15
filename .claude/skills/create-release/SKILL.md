@@ -1,7 +1,7 @@
 ---
 name: create-release
 description: Drive the Submariner upstream release state machine (branch → shipyard → admiral → projects → installers → released). Monitors dependency PRs and CI, advances stages when ready. Use with /loop for hands-free operation.
-version: 1.0.0
+version: 1.1.0
 argument-hint: "<version> [--status] [--dry-run]"
 user-invocable: true
 allowed-tools: Bash, Read
@@ -84,7 +84,8 @@ if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9a-
     exit 1
 fi
 
-RELEASE_FILE="releases/v${VERSION}.yaml"
+# RELEASE_FILE is set in Step 3, from the authoritative remote copy — not from
+# the working tree, which goes stale for branched releases.
 ORG="${ORG:-submariner-io}"
 STABLE_BRANCH="release-$(echo "$VERSION" | cut -d. -f1-2)"
 REPO_ROOT=$(git rev-parse --show-toplevel)
@@ -133,19 +134,25 @@ PREREQ_FLAGS=""
 
 ## Step 3: Determine Current State
 
+**Never read the stage from the local working tree.** The release YAML on `devel`
+goes stale: once an `rc0` release creates the stable branch, every later stage PR
+targets `release-X.Y`, so the `devel` copy stays at `status: branch` forever. GA and
+z-release YAMLs never land on `devel` at all. `read-release-state.sh` resolves the
+authoritative copy over the API.
+
+It also writes the resolved YAML to `RELEASE_FILE`, so the component SHAs that
+`verify-images.sh` greps come from the authoritative copy too:
+
 ```bash
-BRANCH_VAL="${STABLE_BRANCH}"
-STATUS=""
-if [ ! -f "$RELEASE_FILE" ]; then
-    echo "STATE: not-started"
-else
-    STATUS=$(grep '^status:' "$RELEASE_FILE" | awk '{print $2}')
-    BRANCH_VAL=$(grep '^branch:' "$RELEASE_FILE" | awk '{print $2}')
-    BRANCH_VAL="${BRANCH_VAL:-devel}"
-    echo "STATE: $STATUS  BRANCH: $BRANCH_VAL"
-    echo "---"
-    cat "$RELEASE_FILE"
-fi
+mkdir -p /tmp/releases-create-release-skill
+RELEASE_FILE="/tmp/releases-create-release-skill/v${VERSION}.resolved.yaml"
+rm -f "$RELEASE_FILE"
+
+STATE_OUT=$("$SCRIPTS/read-release-state.sh" "$ORG" "$VERSION" "$RELEASE_FILE")
+echo "$STATE_OUT"
+STATUS=$(echo "$STATE_OUT" | sed -n 's/^STATUS=//p')
+BRANCH_VAL=$(echo "$STATE_OUT" | sed -n 's/^BRANCH=//p')
+echo "STATE: ${STATUS}  BRANCH: ${BRANCH_VAL}"
 ```
 
 Check for in-flight PRs and recent workflow runs:
@@ -172,6 +179,42 @@ Set `BASE_BRANCH_ARG` for use in all `make release` calls — required for z-rel
 BASE_BRANCH_ARG=""
 [ "$BRANCH_VAL" != "devel" ] && BASE_BRANCH_ARG="BASE_BRANCH=${BRANCH_VAL}"
 ```
+
+**Checkout guard.** `release.sh`'s `sync_upstream` runs `git rebase upstream_releases/${BASE_BRANCH}`
+on whatever branch is checked out. Advancing a branched release from a `devel` checkout
+would rewrite local `devel` onto `release-X.Y`. Refuse to advance unless the checkout
+matches — reading status is still safe:
+
+```bash
+if [ "$BRANCH_VAL" != "devel" ] && [ "$CURRENT_BRANCH" != "$BRANCH_VAL" ] \
+   && [ "$STATUS_ONLY" = false ]; then
+    echo "ERROR: Release ${VERSION} is based on '${BRANCH_VAL}' but the checkout is on '${CURRENT_BRANCH}'."
+    echo "       'make release' would rebase '${CURRENT_BRANCH}' onto '${BRANCH_VAL}'."
+    echo "       Run: git checkout ${BRANCH_VAL} && git pull  (then re-run this skill)"
+    exit 1
+fi
+```
+
+---
+
+## The SHA Gate (applies to every advance)
+
+`make release` records each component at the branch HEAD it reads at that moment.
+Two independent checks then re-validate that SHA *later*, when the stage PR runs CI:
+
+- `.github/workflows/verify-component-shas.yml` — fails the PR if any added/updated
+  component SHA no longer equals the branch HEAD.
+- `scripts/validate.sh` → `validate_project_commits` — same check, inside `make validate`.
+
+So advancing too early produces a stage PR that cannot pass CI. Before every advance:
+
+1. `verify-dep-on-branch.sh` — the merged dependency PR's merge commit is on (or an
+   ancestor of) the branch tip, so the SHA about to be recorded includes the bump.
+2. `check-sha-stability.sh` — the branch HEAD is unchanged across two consecutive
+   polls, so post-merge CI is no longer pushing commits.
+
+Both gates apply on **all** release types, including `devel`-based milestone releases
+— `verify-component-shas.yml` runs on every pull request regardless of base branch.
 
 ---
 
@@ -200,10 +243,13 @@ echo ">>> Initial release PR created. Waiting for CI + merge."
 
 ### branch → Wait for Branch Creation, Then Advance
 
+`release_branch` in `do-release.sh` branches the `releases` repo itself as well as the
+8 projects, and the next stage PR targets `releases@release-X.Y` — so all 9 must exist.
+
 ```bash
 BRANCH_COUNT=0
-BRANCH_TOTAL=8
-for REPO in shipyard admiral submariner lighthouse cloud-prepare submariner-operator subctl submariner-charts; do
+BRANCH_TOTAL=9
+for REPO in releases shipyard admiral submariner lighthouse cloud-prepare submariner-operator subctl submariner-charts; do
     if gh api "repos/${ORG}/${REPO}/branches/${STABLE_BRANCH}" --jq '.name' >/dev/null 2>&1; then
         echo "  ${REPO}: ${STABLE_BRANCH} exists"
         BRANCH_COUNT=$((BRANCH_COUNT + 1))
@@ -226,6 +272,11 @@ if [ "${OPEN_RELEASE_PR:-0}" -gt 0 ]; then
 elif [ "$STATUS_ONLY" = true ]; then
     echo "STATUS: All branches exist. Run without --status to advance to shipyard."
 else
+    # advance_to_shipyard records shipyard@${BRANCH_VAL} HEAD; adjust_shipyard
+    # just pushed to that branch, so let it settle first.
+    if ! "$SCRIPTS/check-sha-stability.sh" "$ORG" "$BRANCH_VAL" shipyard; then
+        exit 0
+    fi
     echo ">>> All branches created. Advancing to shipyard..."
     make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
 fi
@@ -249,7 +300,8 @@ echo ""
 echo "--- Admiral dependency PR ---"
 ADMIRAL_PR_URL=$("$SCRIPTS/find-dep-pr.sh" "$ORG" "$VERSION" "$BRANCH_VAL" "shipyard" "admiral")
 READY=false
-if "$SCRIPTS/check-dep-pr.sh" "$ORG" "admiral" "$VERSION" "$BRANCH_VAL" "${ADMIRAL_PR_URL:-"-"}" $APPROVE_FLAG; then
+if "$SCRIPTS/check-dep-pr.sh" "$ORG" "admiral" "$VERSION" "$BRANCH_VAL" "${ADMIRAL_PR_URL:-"-"}" $APPROVE_FLAG \
+   && "$SCRIPTS/verify-dep-on-branch.sh" "$ORG" admiral "$BRANCH_VAL" "${ADMIRAL_PR_URL:-"-"}"; then
     READY=true
 fi
 
@@ -258,6 +310,8 @@ if [ "$READY" = true ] && [ "$STATUS_ONLY" = false ]; then
     if [ "$SHIPYARD_RELEASE_OK" = false ]; then
         echo "WAITING: Shipyard GitHub release not yet published."; exit 0
     fi
+    # advance_to_admiral records admiral@${BRANCH_VAL} HEAD. See "The SHA Gate" above.
+    "$SCRIPTS/check-sha-stability.sh" "$ORG" "$BRANCH_VAL" admiral || exit 0
     if "$SCRIPTS/verify-images.sh" "$ORG" "$VERSION" "shipyard"; then
         echo ">>> Images verified. Advancing to admiral..."
         make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
@@ -287,7 +341,10 @@ for REPO in cloud-prepare lighthouse submariner; do
     echo ""
     echo "--- ${REPO} dependency PR ---"
     PR_URL=$("$SCRIPTS/find-dep-pr.sh" "$ORG" "$VERSION" "$BRANCH_VAL" "admiral" "$REPO")
-    if "$SCRIPTS/check-dep-pr.sh" "$ORG" "$REPO" "$VERSION" "$BRANCH_VAL" "${PR_URL:-"-"}" $APPROVE_FLAG; then
+    # Merged is not enough — the merge must also be on the branch tip's history,
+    # since advance_to_projects records that branch HEAD. See "The SHA Gate".
+    if "$SCRIPTS/check-dep-pr.sh" "$ORG" "$REPO" "$VERSION" "$BRANCH_VAL" "${PR_URL:-"-"}" $APPROVE_FLAG \
+       && "$SCRIPTS/verify-dep-on-branch.sh" "$ORG" "$REPO" "$BRANCH_VAL" "${PR_URL:-"-"}"; then
         PROJECTS_READY=$((PROJECTS_READY + 1))
     fi
 done
@@ -300,13 +357,7 @@ if [ "$PROJECTS_READY" -eq "$PROJECTS_TOTAL" ] && [ "$STATUS_ONLY" = false ]; th
         echo "WAITING: Admiral GitHub release not yet published."; exit 0
     fi
 
-    # For z-releases, wait for post-merge CI to settle before recording
-    # project SHAs. Skipped for milestone releases (BRANCH_VAL=devel).
-    if [ "$BRANCH_VAL" != "devel" ]; then
-        if ! "$SCRIPTS/check-sha-stability.sh" "$ORG" "$BRANCH_VAL" cloud-prepare lighthouse submariner; then
-            exit 0
-        fi
-    fi
+    "$SCRIPTS/check-sha-stability.sh" "$ORG" "$BRANCH_VAL" cloud-prepare lighthouse submariner || exit 0
 
     echo ">>> All project dependency PRs merged. Advancing to projects..."
     make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
@@ -333,7 +384,8 @@ echo ""
 echo "--- Operator dependency PR ---"
 OPERATOR_PR_URL=$("$SCRIPTS/find-dep-pr.sh" "$ORG" "$VERSION" "$BRANCH_VAL" "projects" "submariner-operator")
 READY=false
-if "$SCRIPTS/check-dep-pr.sh" "$ORG" "submariner-operator" "$VERSION" "$BRANCH_VAL" "${OPERATOR_PR_URL:-"-"}" $APPROVE_FLAG; then
+if "$SCRIPTS/check-dep-pr.sh" "$ORG" "submariner-operator" "$VERSION" "$BRANCH_VAL" "${OPERATOR_PR_URL:-"-"}" $APPROVE_FLAG \
+   && "$SCRIPTS/verify-dep-on-branch.sh" "$ORG" submariner-operator "$BRANCH_VAL" "${OPERATOR_PR_URL:-"-"}"; then
     READY=true
 fi
 
@@ -342,6 +394,8 @@ if [ "$READY" = true ] && [ "$STATUS_ONLY" = false ]; then
     if [ "$PROJECTS_RELEASE_OK" = false ]; then
         echo "WAITING: One or more project GitHub releases not yet published."; exit 0
     fi
+    # advance_to_installers records submariner-operator@${BRANCH_VAL} HEAD.
+    "$SCRIPTS/check-sha-stability.sh" "$ORG" "$BRANCH_VAL" submariner-operator || exit 0
     # Show release image workflow status
     echo "--- Release Image workflows ---"
     IMAGE_TAG="${VERSION#v}"
@@ -385,7 +439,8 @@ for REPO in subctl submariner-charts; do
     echo ""
     echo "--- ${REPO} dependency PR ---"
     PR_URL=$("$SCRIPTS/find-dep-pr.sh" "$ORG" "$VERSION" "$BRANCH_VAL" "installers" "$REPO")
-    if "$SCRIPTS/check-dep-pr.sh" "$ORG" "$REPO" "$VERSION" "$BRANCH_VAL" "${PR_URL:-"-"}" $APPROVE_FLAG; then
+    if "$SCRIPTS/check-dep-pr.sh" "$ORG" "$REPO" "$VERSION" "$BRANCH_VAL" "${PR_URL:-"-"}" $APPROVE_FLAG \
+       && "$SCRIPTS/verify-dep-on-branch.sh" "$ORG" "$REPO" "$BRANCH_VAL" "${PR_URL:-"-"}"; then
         INST_READY=$((INST_READY + 1))
     fi
 done
@@ -397,6 +452,8 @@ if [ "$INST_READY" -eq "$INST_TOTAL" ] && [ "$STATUS_ONLY" = false ]; then
     if [ "$OPERATOR_RELEASE_OK" = false ]; then
         echo "WAITING: Operator GitHub release not yet published."; exit 0
     fi
+    # advance_to_released records subctl + submariner-charts @${BRANCH_VAL} HEAD.
+    "$SCRIPTS/check-sha-stability.sh" "$ORG" "$BRANCH_VAL" subctl submariner-charts || exit 0
     echo "--- Release Image workflows ---"
     IMAGE_TAG="${VERSION#v}"
     for REPO in submariner-operator subctl; do
@@ -438,14 +495,25 @@ else
     echo "$RELEASES_RELEASE" | jq '{tag: .tagName, published: .publishedAt, assets: [.assets[].name]}'
     RELEASE_OK=true
     BINARIES_OK=true
+    # Assets are named subctl-v<version>-<os>-<arch>.tar.{gz,xz} — e.g.
+    # subctl-v0.25.0-linux-amd64.tar.gz — so match on the platform suffix,
+    # not on a "subctl-<os>" prefix, which never occurs.
     echo "--- subctl binary assets ---"
-    for PLATFORM in "subctl-linux-amd64" "subctl-darwin-amd64" "subctl-windows-amd64"; do
-        if echo "$RELEASES_RELEASE" | jq -e ".assets[] | select(.name | contains(\"${PLATFORM}\"))" >/dev/null 2>&1; then
+    for PLATFORM in linux-amd64 linux-arm64 linux-arm linux-ppc64le linux-s390x \
+                    darwin-amd64 darwin-arm64 windows-amd64; do
+        if echo "$RELEASES_RELEASE" \
+            | jq -e --arg p "subctl-v${VERSION}-${PLATFORM}" \
+                '.assets[] | select(.name | startswith($p))' >/dev/null 2>&1; then
             echo "  OK  ${PLATFORM}"
         else
-            echo "  MISSING  ${PLATFORM}"; BINARIES_OK=false
+            echo "  MISSING  subctl-v${VERSION}-${PLATFORM}.tar.*"; BINARIES_OK=false
         fi
     done
+    if echo "$RELEASES_RELEASE" | jq -e '.assets[] | select(.name == "subctl-checksums.txt")' >/dev/null 2>&1; then
+        echo "  OK  subctl-checksums.txt"
+    else
+        echo "  MISSING  subctl-checksums.txt"; BINARIES_OK=false
+    fi
 fi
 
 # All 8 projects should be tagged
@@ -488,9 +556,13 @@ POST_RELEASE_OK=false
 POST_RUN=$(gh run list --repo "${ORG}/releases" --workflow "post-release.yml" --limit 5 \
     --json status,conclusion,createdAt,displayTitle \
     --jq ".[] | select(.displayTitle | contains(\"${VERSION}\"))" 2>/dev/null | head -1 || true)
+# post-release.yml fires on `release: published` for every release, pre-release or
+# not; its krew-index step is then skipped unless the tag is the *latest* release
+# (`if: github.ref_name == env.LATEST_TAG`). So a pre-release run still reports
+# success — absence of a run only matters for a GA release.
 if [ -z "$POST_RUN" ]; then
-    if echo "$VERSION" | grep -q '\-rc'; then
-        echo "No post-release workflow run found for ${VERSION} (not required for RCs)"
+    if echo "$VERSION" | grep -qE '\-(rc|m)'; then
+        echo "No post-release workflow run found for pre-release ${VERSION} (krew update not required)"
         POST_RELEASE_OK=true
     else
         echo "WAITING: Post-release workflow not yet triggered for stable release ${VERSION}"
@@ -550,4 +622,11 @@ fi
 - CI typically takes 20-40 minutes per repo; full release takes 20-24 hours
 - A 10-minute `/loop` interval stays under GitHub API rate limits (~72 calls/hr vs 5000/hr)
 - Transient errors: skill reports and waits, next `/loop` tick retries. Persistent failures (CI blocked, do-release failed): human intervention required.
-- Helper scripts loaded from `devel` branch via worktree at `/tmp/releases-create-release-skill/`
+- Helper scripts loaded from `devel` branch via worktree at `/tmp/releases-create-release-skill/` — the stable branches do not carry `.claude/`
+- Not every release passes through all 6 stages. `create_initial` in `scripts/release.sh`
+  only writes `status: branch` for an `rc0`; every other version (`-m0`, GA, z-release)
+  starts at `shipyard`. GA and z-release YAMLs are created directly on `release-X.Y`.
+- Stage names and repo groupings come from `scripts/lib/utils`: `PROJECTS_PROJECTS`
+  (cloud-prepare, lighthouse, submariner) → `projects`, `INSTALLER_PROJECTS`
+  (submariner-operator) → `installers`, `RELEASED_PROJECTS` (subctl, submariner-charts)
+  → `released`. Re-check that file if a stage's repo list looks wrong.
