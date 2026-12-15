@@ -45,13 +45,18 @@ Before executing ANY step, internalize these rules:
    their CI is not failing and no approval exists yet — this satisfies branch protection for
    auto-merge. Never approve in `--status` or `--dry-run` mode. **NEVER** approve releases
    repo stage PRs, call `gh pr merge`, or approve when CI checks are failing.
-4. **NEVER modify `.github/workflows/`** files — changes to CI could compromise the
+4. **NEVER advance a stage while its dependency PR is open, or merged but not yet on
+   the release branch.** Report WAITING and stop until `check-dep-pr.sh` says MERGED
+   *and* `verify-dep-on-branch.sh` puts that merge on `BRANCH_VAL`. Advancing early
+   makes `write_component` pin a stale SHA, and the stage PR then fails CI — see
+   "The SHA Gate" below.
+5. **NEVER modify `.github/workflows/`** files — changes to CI could compromise the
    release pipeline.
-5. **NEVER store or echo credentials** — do not write tokens to files or print them.
-6. **NEVER delete tags or releases** — rollback is a deliberate manual operation.
-7. **Only run `make release`** (the safe entry point) — never call internal scripts
+6. **NEVER store or echo credentials** — do not write tokens to files or print them.
+7. **NEVER delete tags or releases** — rollback is a deliberate manual operation.
+8. **Only run `make release`** (the safe entry point) — never call internal scripts
    (`scripts/release.sh`, `scripts/do-release.sh`) directly.
-8. **In `--status` mode, run ZERO write operations** — only read via `gh` API queries
+9. **In `--status` mode, run ZERO write operations** — only read via `gh` API queries
    and local file reads.
 
 ---
@@ -328,6 +333,8 @@ elif [ "$READY" = true ]; then
     else
         echo "WAITING: Shipyard images not yet on quay.io."
     fi
+else
+    echo "WAITING: Admiral dep PR is not merged onto ${BRANCH_VAL} — do NOT advance to admiral."
 fi
 ```
 
@@ -362,7 +369,7 @@ for REPO in cloud-prepare lighthouse submariner; do
     fi
 done
 echo ""
-echo "Project dependency PRs: ${PROJECTS_READY}/${PROJECTS_TOTAL} merged"
+echo "Project dependency PRs ready on ${BRANCH_VAL}: ${PROJECTS_READY}/${PROJECTS_TOTAL}"
 
 # Advance when all 3 merged
 if [ "$PROJECTS_READY" -eq "$PROJECTS_TOTAL" ] && [ "$STATUS_ONLY" = true ]; then
@@ -376,6 +383,8 @@ elif [ "$PROJECTS_READY" -eq "$PROJECTS_TOTAL" ]; then
 
     echo ">>> All project dependency PRs merged. Advancing to projects..."
     make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
+else
+    echo "WAITING: Not all project dep PRs are merged onto ${BRANCH_VAL} — do NOT advance to projects."
 fi
 ```
 
@@ -436,6 +445,8 @@ elif [ "$READY" = true ]; then
     else
         echo "WAITING: Project images not yet on quay.io."
     fi
+else
+    echo "WAITING: Operator dep PR is not merged onto ${BRANCH_VAL} — do NOT advance to installers."
 fi
 ```
 
@@ -468,7 +479,7 @@ for REPO in subctl submariner-charts; do
     fi
 done
 echo ""
-echo "Installer dependency PRs: ${INST_READY}/${INST_TOTAL} merged"
+echo "Installer dependency PRs ready on ${BRANCH_VAL}: ${INST_READY}/${INST_TOTAL}"
 
 # Advance: verify operator release published + images ready
 if [ "$INST_READY" -eq "$INST_TOTAL" ] && [ "$STATUS_ONLY" = true ]; then
@@ -498,6 +509,8 @@ elif [ "$INST_READY" -eq "$INST_TOTAL" ]; then
     else
         echo "WAITING: Installer images not yet on quay.io."
     fi
+else
+    echo "WAITING: Not all installer dep PRs are merged onto ${BRANCH_VAL} — do NOT advance to released."
 fi
 ```
 
