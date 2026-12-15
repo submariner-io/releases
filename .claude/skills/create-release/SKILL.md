@@ -114,7 +114,11 @@ else
             echo "ERROR: Worktree not initialised. Run /create-release ${VERSION} once (without --status) to set up the worktree, then re-run with --status."
             exit 1
         fi
-        git worktree add "$WORKTREE_PATH" devel 2>/dev/null || true
+        # --detach is required: `git worktree add <path> devel` checks out the
+        # *branch*, which then belongs to this worktree, and `git checkout devel`
+        # in the main clone fails with "already used by worktree at ...". We only
+        # need the files, so take a detached copy and leave the branch free.
+        git worktree add --detach "$WORKTREE_PATH" devel 2>/dev/null || true
     fi
     SCRIPTS="${WORKTREE_PATH}/${SKILL_SCRIPTS_REL}"
 fi
