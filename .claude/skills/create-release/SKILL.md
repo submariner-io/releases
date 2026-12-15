@@ -314,7 +314,9 @@ if "$SCRIPTS/check-dep-pr.sh" "$ORG" "admiral" "$VERSION" "$BRANCH_VAL" "${ADMIR
 fi
 
 # Advance when ready
-if [ "$READY" = true ] && [ "$STATUS_ONLY" = false ]; then
+if [ "$READY" = true ] && [ "$STATUS_ONLY" = true ]; then
+    echo "STATUS: Admiral dep PR merged and on ${BRANCH_VAL}. Run without --status to advance."
+elif [ "$READY" = true ]; then
     if [ "$SHIPYARD_RELEASE_OK" = false ]; then
         echo "WAITING: Shipyard GitHub release not yet published."; exit 0
     fi
@@ -363,7 +365,9 @@ echo ""
 echo "Project dependency PRs: ${PROJECTS_READY}/${PROJECTS_TOTAL} merged"
 
 # Advance when all 3 merged
-if [ "$PROJECTS_READY" -eq "$PROJECTS_TOTAL" ] && [ "$STATUS_ONLY" = false ]; then
+if [ "$PROJECTS_READY" -eq "$PROJECTS_TOTAL" ] && [ "$STATUS_ONLY" = true ]; then
+    echo "STATUS: All project dep PRs merged and on ${BRANCH_VAL}. Run without --status to advance."
+elif [ "$PROJECTS_READY" -eq "$PROJECTS_TOTAL" ]; then
     if [ "$ADMIRAL_RELEASE_OK" = false ]; then
         echo "WAITING: Admiral GitHub release not yet published."; exit 0
     fi
@@ -404,7 +408,9 @@ if "$SCRIPTS/check-dep-pr.sh" "$ORG" "submariner-operator" "$VERSION" "$BRANCH_V
 fi
 
 # Advance: verify project releases published + images ready
-if [ "$READY" = true ] && [ "$STATUS_ONLY" = false ]; then
+if [ "$READY" = true ] && [ "$STATUS_ONLY" = true ]; then
+    echo "STATUS: Operator dep PR merged and on ${BRANCH_VAL}. Run without --status to advance."
+elif [ "$READY" = true ]; then
     if [ "$PROJECTS_RELEASE_OK" = false ]; then
         echo "WAITING: One or more project GitHub releases not yet published."; exit 0
     fi
@@ -465,7 +471,9 @@ echo ""
 echo "Installer dependency PRs: ${INST_READY}/${INST_TOTAL} merged"
 
 # Advance: verify operator release published + images ready
-if [ "$INST_READY" -eq "$INST_TOTAL" ] && [ "$STATUS_ONLY" = false ]; then
+if [ "$INST_READY" -eq "$INST_TOTAL" ] && [ "$STATUS_ONLY" = true ]; then
+    echo "STATUS: Installer dep PRs merged and on ${BRANCH_VAL}. Run without --status to advance."
+elif [ "$INST_READY" -eq "$INST_TOTAL" ]; then
     if [ "$OPERATOR_RELEASE_OK" = false ]; then
         echo "WAITING: Operator GitHub release not yet published."; exit 0
     fi
