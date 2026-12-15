@@ -3,13 +3,22 @@
 #
 # Usage: check-sha-stability.sh <org> <branch> <repo>...
 #
+# `make release` records each component at the branch HEAD it sees. The
+# `verify-component-shas` workflow (.github/workflows/verify-component-shas.yml)
+# then re-checks, on every stage PR, that each recorded SHA still equals branch
+# HEAD — and scripts/validate.sh's validate_project_commits does the same.
+# If post-merge CI pushes another commit between `make release` and that check,
+# the stage PR fails. Gate on a settled HEAD to avoid it.
+#
 # Queries the current HEAD SHA of each repo's <branch>, then compares against
 # a checkpoint saved on the previous call. Exits 0 only when the SHAs match
 # the checkpoint (stable across two consecutive polls), removing the checkpoint
 # on success. On the first call (no checkpoint), saves a new checkpoint and
 # exits 1. Callers should retry on the next poll interval.
 #
-# Checkpoint file: /tmp/releases-create-release-skill/sha-checkpoint-<branch>.env
+# Checkpoint file: /tmp/releases-create-release-skill/sha-checkpoint-<branch>-<repos>.env
+# Keyed by repo set as well as branch, so consecutive stages (which watch
+# different repos) do not invalidate each other's checkpoints.
 #
 # Exit codes: 0=stable (proceed), 1=waiting
 set -euo pipefail
@@ -20,7 +29,8 @@ shift 2
 REPOS=("$@")
 
 CHECKPOINT_DIR="/tmp/releases-create-release-skill"
-SHA_CHECKPOINT="${CHECKPOINT_DIR}/sha-checkpoint-${BRANCH}.env"
+REPO_KEY=$(IFS=-; echo "${REPOS[*]}")
+SHA_CHECKPOINT="${CHECKPOINT_DIR}/sha-checkpoint-${BRANCH}-${REPO_KEY}.env"
 mkdir -p "$CHECKPOINT_DIR"
 
 CURRENT_SHAS=""

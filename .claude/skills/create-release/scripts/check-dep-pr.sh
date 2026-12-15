@@ -55,7 +55,7 @@ elif [ "$PR_STATE" = "OPEN" ]; then
             echo "WARN: PR head '${PR_HEAD}' != 'update-dependencies-${BRANCH_VAL}' — skipping approval"
         elif ! CI_STATUS=$(gh pr checks "$PR_URL" 2>/dev/null); then
             echo "WARN: Could not read CI checks for ${PR_URL} — skipping approval"
-        elif echo "$CI_STATUS" | grep -i "fail" | grep -qi "(Required)"; then
+        elif grep -qi "(Required)" <<< "$(grep -i "fail" <<< "$CI_STATUS")"; then
             echo "  Required CI check(s) failing — not approving:"
             echo "$CI_STATUS" | grep -i "fail" | grep -i "(Required)" || true
         elif ! APPROVED=$(gh pr view "$PR_URL" --json reviews \
@@ -71,7 +71,7 @@ elif [ "$PR_STATE" = "OPEN" ]; then
     # Report failing checks regardless
     if ALL_FAILS=$(gh pr checks "$PR_URL" 2>/dev/null | grep -i "fail"); then
         REQ=$(echo "$ALL_FAILS" | grep -i "(Required)" || true)
-        NON_REQ=$(echo "$ALL_FAILS" | grep -iv "(Required)" | wc -l | xargs)
+        NON_REQ=$(grep -ivc "(Required)" <<< "$ALL_FAILS" || true)
         [ -n "$REQ" ] && echo "$REQ"
         [ "${NON_REQ:-0}" -gt 0 ] && echo "  (${NON_REQ} non-required failure(s) — ignored for approval)"
     fi

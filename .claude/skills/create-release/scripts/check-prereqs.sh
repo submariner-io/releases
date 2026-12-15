@@ -17,9 +17,16 @@ if [ ! -f releases/example.yaml ]; then
     ERRORS+=("Not in submariner-io/releases root. Run: cd ~/go/src/github.com/submariner-io/releases")
 fi
 
-# 2. Verify gh is authenticated (do NOT print the token)
-if ! gh auth status 2>&1 | grep -q "Logged in"; then
-    ERRORS+=("gh CLI not authenticated. Run: gh auth login")
+# 2. Verify gh can actually reach the API (do NOT print the token).
+# Grepping `gh auth status` for "Logged in" is not enough: an expired GITHUB_TOKEN
+# in the environment takes precedence over a valid keyring login, so the status
+# output still shows a logged-in account while every API call returns 401.
+if ! gh api repos/"${ORG:-submariner-io}"/releases --jq '.name' >/dev/null 2>&1; then
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+        ERRORS+=("gh API calls are failing, and GITHUB_TOKEN is set — it likely overrides your keyring login and is expired. Run: export GITHUB_TOKEN=\$(gh auth token)")
+    else
+        ERRORS+=("gh CLI cannot reach the GitHub API. Run: gh auth login")
+    fi
 else
     echo "gh auth: OK"
 fi
