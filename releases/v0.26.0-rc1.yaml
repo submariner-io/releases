@@ -1,0 +1,7 @@
+---
+version: v0.26.0-rc1
+name: 0.26.0-rc1
+branch: release-0.26
+status: shipyard
+components:
+  shipyard: 9fe279200ae289486ef57fb2b2f396bd2d89cf23
