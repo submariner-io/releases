@@ -2,10 +2,11 @@
 version: v0.26.0-rc1
 name: 0.26.0-rc1
 branch: release-0.26
-status: projects
+status: installers
 components:
   shipyard: 9fe279200ae289486ef57fb2b2f396bd2d89cf23
   admiral: 9696473deee4694f7565f6e4159c0598a7d3e13b
   cloud-prepare: 39e75faf33cf678d3c84c1886f7bde6c068e6ab3
   lighthouse: 50dfbcafd07c60a082b667deb664e38539537152
   submariner: cf89d0bec40354a077f1d262404fd855f6395a4e
+  submariner-operator: 56e661764d2461cd7591f8861fb6831690a680ed
