@@ -2,7 +2,7 @@
 version: v0.26.0-rc1
 name: 0.26.0-rc1
 branch: release-0.26
-status: installers
+status: released
 components:
   shipyard: 9fe279200ae289486ef57fb2b2f396bd2d89cf23
   admiral: 9696473deee4694f7565f6e4159c0598a7d3e13b
@@ -10,3 +10,5 @@ components:
   lighthouse: 50dfbcafd07c60a082b667deb664e38539537152
   submariner: cf89d0bec40354a077f1d262404fd855f6395a4e
   submariner-operator: 56e661764d2461cd7591f8861fb6831690a680ed
+  subctl: 46f8e2c0d30e0496a99071ce0368d29effbadb45
+  submariner-charts: 83e6d85e185475b6688442b600df4d3a9e527d3d
