@@ -2,6 +2,7 @@
 version: v0.26.0-rc1
 name: 0.26.0-rc1
 branch: release-0.26
-status: shipyard
+status: admiral
 components:
   shipyard: 9fe279200ae289486ef57fb2b2f396bd2d89cf23
+  admiral: 9696473deee4694f7565f6e4159c0598a7d3e13b
