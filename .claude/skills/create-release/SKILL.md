@@ -108,8 +108,10 @@ SKILL_SCRIPTS_REL=".claude/skills/create-release/scripts"
 if [ "$CURRENT_BRANCH" = "devel" ]; then
     SCRIPTS="${REPO_ROOT}/${SKILL_SCRIPTS_REL}"
 else
-    WORKTREE_PATH="/tmp/releases-create-release-skill"
-    if [ ! -d "$WORKTREE_PATH" ]; then
+    # Must differ from STATE_DIR below. Testing `-d` on a path that something
+    # else also creates makes the worktree silently never materialise.
+    WORKTREE_PATH="/tmp/releases-create-release-worktree"
+    if [ ! -d "${WORKTREE_PATH}/.git" ]; then
         if [ "$STATUS_ONLY" = true ]; then
             echo "ERROR: Worktree not initialised. Run /create-release ${VERSION} once (without --status) to set up the worktree, then re-run with --status."
             exit 1
@@ -118,6 +120,8 @@ else
         # *branch*, which then belongs to this worktree, and `git checkout devel`
         # in the main clone fails with "already used by worktree at ...". We only
         # need the files, so take a detached copy and leave the branch free.
+        rm -rf "$WORKTREE_PATH"
+        git worktree prune
         git worktree add --detach "$WORKTREE_PATH" devel 2>/dev/null || true
     fi
     SCRIPTS="${WORKTREE_PATH}/${SKILL_SCRIPTS_REL}"
@@ -152,9 +156,13 @@ authoritative copy over the API.
 It also writes the resolved YAML to `RELEASE_FILE`, so the component SHAs that
 `verify-images.sh` greps come from the authoritative copy too:
 
+`STATE_DIR` holds scratch state (resolved YAML, SHA checkpoints). It must **not** be
+`WORKTREE_PATH` — see Step 1.
+
 ```bash
-mkdir -p /tmp/releases-create-release-skill
-RELEASE_FILE="/tmp/releases-create-release-skill/v${VERSION}.resolved.yaml"
+STATE_DIR="/tmp/releases-create-release-state"
+mkdir -p "$STATE_DIR"
+RELEASE_FILE="${STATE_DIR}/v${VERSION}.resolved.yaml"
 rm -f "$RELEASE_FILE"
 
 STATE_OUT=$("$SCRIPTS/read-release-state.sh" "$ORG" "$VERSION" "$RELEASE_FILE")
@@ -717,7 +725,7 @@ fi
 - CI typically takes 20-40 minutes per repo; full release takes 20-24 hours
 - A 10-minute `/loop` interval stays under GitHub API rate limits (~72 calls/hr vs 5000/hr)
 - Transient errors: skill reports and waits, next `/loop` tick retries. Persistent failures (CI blocked, do-release failed): human intervention required.
-- Helper scripts loaded from `devel` branch via worktree at `/tmp/releases-create-release-skill/` — the stable branches do not carry `.claude/`
+- Helper scripts loaded from `devel` branch via worktree at `/tmp/releases-create-release-worktree/` — the stable branches do not carry `.claude/`. Scratch state (resolved YAML, SHA checkpoints) goes in `/tmp/releases-create-release-state/`; the two paths must stay distinct
 - Not every release passes through all 6 stages. `create_initial` in `scripts/release.sh`
   only writes `status: branch` for an `rc0`; every other version (`-m0`, GA, z-release)
   starts at `shipyard`. GA and z-release YAMLs are created directly on `release-X.Y`.

@@ -16,9 +16,11 @@
 # on success. On the first call (no checkpoint), saves a new checkpoint and
 # exits 1. Callers should retry on the next poll interval.
 #
-# Checkpoint file: /tmp/releases-create-release-skill/sha-checkpoint-<branch>-<repos>.env
+# Checkpoint file: ${STATE_DIR}/sha-checkpoint-<branch>-<repos>.env
 # Keyed by repo set as well as branch, so consecutive stages (which watch
 # different repos) do not invalidate each other's checkpoints.
+#
+# STATE_DIR must not be the helper-script worktree path — see SKILL.md Step 1.
 #
 # Exit codes: 0=stable (proceed), 1=waiting
 set -euo pipefail
@@ -28,7 +30,7 @@ BRANCH="$2"
 shift 2
 REPOS=("$@")
 
-CHECKPOINT_DIR="/tmp/releases-create-release-skill"
+CHECKPOINT_DIR="${STATE_DIR:-/tmp/releases-create-release-state}"
 REPO_KEY=$(IFS=-; echo "${REPOS[*]}")
 SHA_CHECKPOINT="${CHECKPOINT_DIR}/sha-checkpoint-${BRANCH}-${REPO_KEY}.env"
 mkdir -p "$CHECKPOINT_DIR"
