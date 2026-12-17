@@ -260,6 +260,12 @@ So advancing too early produces a stage PR that cannot pass CI. Before every adv
    ancestor of) the branch tip, so the SHA about to be recorded includes the bump.
 2. `check-sha-stability.sh` — the branch HEAD is unchanged across two consecutive
    polls, so post-merge CI is no longer pushing commits.
+3. `verify-pending-images.sh` — the `<branch>-<sha12>` images for the SHAs *about to
+   be recorded* already exist on quay.io. The same push that moved the branch HEAD
+   started those builds, so a SHA becomes pinnable 10–15 minutes before its images
+   are pullable, and a stage PR created in that window fails E2E on a missing tag.
+   Note this is a different question from `verify-images.sh`, which checks the
+   *version*-tagged images of the stage already recorded.
 
 Both gates apply on **all** release types, including `devel`-based milestone releases
 — `verify-component-shas.yml` runs on every pull request regardless of base branch.
@@ -347,6 +353,9 @@ else
     if ! "$SCRIPTS/check-sha-stability.sh" "$ORG" "$BRANCH_VAL" shipyard; then
         exit 0
     fi
+    # The shipyard base image for the SHA about to be pinned. On rc0 this build
+    # takes ~1 h and the stage PR cannot pass before it lands.
+    "$SCRIPTS/verify-pending-images.sh" "$ORG" "$BRANCH_VAL" shipyard || exit 0
     echo ">>> All branches created. Advancing to shipyard..."
     make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
 fi
@@ -392,6 +401,7 @@ elif [ "$READY" = true ]; then
     fi
     # advance_to_admiral records admiral@${BRANCH_VAL} HEAD. See "The SHA Gate" above.
     "$SCRIPTS/check-sha-stability.sh" "$ORG" "$BRANCH_VAL" admiral || exit 0
+    "$SCRIPTS/verify-pending-images.sh" "$ORG" "$BRANCH_VAL" admiral || exit 0
     if "$SCRIPTS/verify-images.sh" "$ORG" "$VERSION" "shipyard"; then
         echo ">>> Images verified. Advancing to admiral..."
         make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
@@ -445,6 +455,10 @@ elif [ "$PROJECTS_READY" -eq "$PROJECTS_TOTAL" ]; then
     fi
 
     "$SCRIPTS/check-sha-stability.sh" "$ORG" "$BRANCH_VAL" cloud-prepare lighthouse submariner || exit 0
+
+    # 0.26.0-rc1 PR #1584 failed here: E2E pulled submariner-route-agent at the
+    # pinned SHA 68 s before that image published.
+    "$SCRIPTS/verify-pending-images.sh" "$ORG" "$BRANCH_VAL" cloud-prepare lighthouse submariner || exit 0
 
     echo ">>> All project dependency PRs merged. Advancing to projects..."
     make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
@@ -504,6 +518,7 @@ elif [ "$READY" = true ]; then
             echo "  ${REPO}: $(echo "$RUN" | jq -r '"\(.displayTitle // "release"): \(.status)/\(.conclusion // "—")"' 2>/dev/null || echo "unknown")"
         fi
     done
+    "$SCRIPTS/verify-pending-images.sh" "$ORG" "$BRANCH_VAL" submariner-operator || exit 0
     if "$SCRIPTS/verify-images.sh" "$ORG" "$VERSION" "projects" "$RELEASE_FILE"; then
         echo ">>> Images verified. Advancing to installers..."
         make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
@@ -568,6 +583,7 @@ elif [ "$INST_READY" -eq "$INST_TOTAL" ]; then
             echo "  ${REPO}: $(echo "$RUN" | jq -r '"\(.displayTitle // "release"): \(.status)/\(.conclusion // "—")"' 2>/dev/null || echo "unknown")"
         fi
     done
+    "$SCRIPTS/verify-pending-images.sh" "$ORG" "$BRANCH_VAL" subctl submariner-charts || exit 0
     if "$SCRIPTS/verify-images.sh" "$ORG" "$VERSION" "installers" "$RELEASE_FILE"; then
         echo ">>> Images verified. Advancing to released..."
         make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
