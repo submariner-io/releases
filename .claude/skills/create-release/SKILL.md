@@ -204,6 +204,37 @@ if [ "$BRANCH_VAL" != "devel" ] && [ "$CURRENT_BRANCH" != "$BRANCH_VAL" ] \
 fi
 ```
 
+**Upstream-sync guard.** Matching the branch *name* is not enough. `create_pr` pushes
+local `HEAD`, so any commit on the checkout that upstream does not have is swept into the
+release PR — and `sync_upstream`'s `git rebase` will either conflict or silently recreate
+a commit upstream already rebased away. During 0.26 the checkout sat 1 ahead / 1 behind
+upstream on five separate advances, each time with an identical tree: the stage commit had
+been rebased on merge, leaving a local duplicate. Refuse to advance while ahead:
+
+```bash
+if [ "$STATUS_ONLY" = false ]; then
+    git fetch upstream_releases "$BRANCH_VAL" --quiet
+    AHEAD=$(git rev-list --count "upstream_releases/${BRANCH_VAL}..HEAD")
+    if [ "$AHEAD" -gt 0 ]; then
+        echo "ERROR: checkout is ${AHEAD} commit(s) ahead of upstream_releases/${BRANCH_VAL}."
+        echo "       'make release' pushes local HEAD, so those commits would land in the release PR."
+        if [ -z "$(git status --porcelain --untracked-files=no)" ] \
+           && [ -z "$(git diff --stat HEAD "upstream_releases/${BRANCH_VAL}")" ]; then
+            echo "       Trees are identical and nothing is modified locally — this is the"
+            echo "       post-merge rebase duplicate. Safe to run:"
+            echo "         git reset --hard upstream_releases/${BRANCH_VAL}"
+        else
+            echo "       The checkout has real local work. Inspect it before discarding:"
+            echo "         git log upstream_releases/${BRANCH_VAL}..HEAD"
+        fi
+        exit 1
+    fi
+fi
+```
+
+Diagnosing the two cases separately matters: the duplicate is safe to discard, but real
+local work is not, and the fix for one destroys the other.
+
 ---
 
 ## The SHA Gate (applies to every advance)
