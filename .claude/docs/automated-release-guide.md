@@ -140,6 +140,43 @@ Run `--status` to see what's waiting. Possible causes:
 - A dependency PR is open but CI hasn't started (check GitHub Actions queue)
 - The `do-release` GitHub Actions workflow failed (check the Actions tab)
 - A repo's CI is flaky and needs a manual re-run
+- **A dependency PR is green and approved but auto-merge never fired.** Seen on both
+  installer dependency PRs during 0.26.0-rc1, each idle about two hours until merged
+  by hand. The skill now calls this out explicitly; it always needs a human.
+- **Nothing is polling.** By far the largest single cost in 0.26 — 13 h 40 m of one
+  release was an unattended overnight window with every gate already satisfied.
+
+## Recurring manual steps
+
+These are known, expected, and not yet automated. Budget for them.
+
+### The operator bundle is not regenerated at branch cut
+
+`do-release.sh` never runs `make bundle`, so the OLM bundle manifests under
+`bundle/manifests/` keep the previous release's version after a stable branch is cut.
+The first `submariner-operator` dependency PR of every cycle therefore fails
+**Bundle validation**, and someone has to regenerate the bundle and amend it into the
+bot's commit. This cost 1 h 50 m on 0.26.0-rc0 and has recurred for several releases.
+
+Regenerate inside Dapper from a clone with tags present — the Makefile hardcodes a
+Linux `operator-sdk` binary, so a direct `make bundle LOCAL_BUILD=1` fails on macOS,
+and a clone without tags produces the wrong version:
+
+```bash
+git fetch origin --tags
+make bundle                      # runs in Dapper
+git add bundle/manifests/        # only the manifests; CSV churn is timestamps/SHAs
+```
+
+Automating this in `create_stable_branch` is tracked separately — it is a change to
+the production release pipeline, not to this tooling.
+
+### Vulnerability Scanning is advisory, not a gate
+
+It is red on essentially every dependency PR and is **not** a required check. Branch
+protection does not enforce it, and PRs merge with it failing. Do not treat it as a
+blocker; the skill now classifies required and advisory failures separately and names
+them, rather than reporting a bare `WAITING`.
 
 ### Wrong version
 
