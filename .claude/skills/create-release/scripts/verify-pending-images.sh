@@ -102,9 +102,18 @@ for REPO in "$@"; do
         # E2E runs against an image without the dependency bump the stage
         # delivers, passes, and proves nothing. Require it to resolve to the
         # same digest as the pinned SHA tag.
+        # Retry once: a single registry blip should not stall the release, but
+        # an unreadable floating tag must not pass the gate either. Treating
+        # "could not check" as "fresh" would admit a stage PR whose E2E then
+        # resolves an older floating tag — exactly what this gate exists to stop.
         FLOATING_DIGEST=$(digest_of "docker://quay.io/submariner/${IMAGE}:${BRANCH}" || echo "")
         if [ -z "$FLOATING_DIGEST" ]; then
-            echo "      WARN  floating tag :${BRANCH} not readable — cannot confirm freshness"
+            sleep 5
+            FLOATING_DIGEST=$(digest_of "docker://quay.io/submariner/${IMAGE}:${BRANCH}" || echo "")
+        fi
+        if [ -z "$FLOATING_DIGEST" ]; then
+            echo "      UNREADABLE  floating tag :${BRANCH} — cannot confirm E2E will use the pinned build"
+            ALL_OK=false
         elif [ "$FLOATING_DIGEST" != "$PINNED_DIGEST" ]; then
             echo "      STALE  :${BRANCH} still points elsewhere (${FLOATING_DIGEST:0:16}…)"
             echo "             E2E preloads this tag; it has not been repointed yet."
