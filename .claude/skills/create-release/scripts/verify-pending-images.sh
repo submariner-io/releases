@@ -55,6 +55,24 @@ images_for() {
 
 ALL_OK=true
 
+# Digest of an image reference.
+#
+# Must use `--raw`: plain `skopeo inspect` resolves a platform-specific instance
+# out of the multi-arch index and dies on a macOS host with
+#   no image found in image index for architecture "arm64" ... OS "darwin"
+# `--raw` returns the index unchanged, and hashing those bytes gives the index
+# digest — which is what we want to compare, and is platform-independent.
+digest_of() {
+    local raw
+    raw=$(skopeo inspect --raw "$1" 2>/dev/null) || return 1
+    [ -n "$raw" ] || return 1
+    if command -v sha256sum >/dev/null 2>&1; then
+        printf '%s' "$raw" | sha256sum | awk '{print $1}'
+    else
+        printf '%s' "$raw" | shasum -a 256 | awk '{print $1}'
+    fi
+}
+
 for REPO in "$@"; do
     IMAGES=$(images_for "$REPO")
     if [ -z "$IMAGES" ]; then
@@ -70,10 +88,26 @@ for REPO in "$@"; do
 
     TAG="${BRANCH}-${SHA:0:12}"
     for IMAGE in $IMAGES; do
-        if skopeo inspect --raw "docker://quay.io/submariner/${IMAGE}:${TAG}" >/dev/null 2>&1; then
-            echo "  OK  quay.io/submariner/${IMAGE}:${TAG}"
-        else
+        if ! PINNED_DIGEST=$(digest_of "docker://quay.io/submariner/${IMAGE}:${TAG}"); then
             echo "  MISSING  quay.io/submariner/${IMAGE}:${TAG}"
+            ALL_OK=false
+            continue
+        fi
+        echo "  OK  quay.io/submariner/${IMAGE}:${TAG}"
+
+        # The releases-repo E2E preloads PRELOAD_IMAGES at
+        # DEFAULT_IMAGE_VERSION=$(BASE_BRANCH) (releases Makefile), i.e. the
+        # *floating* <branch> tag. That tag always exists, so its staleness is
+        # invisible: if it still points at the pre-bump commit, the stage PR's
+        # E2E runs against an image without the dependency bump the stage
+        # delivers, passes, and proves nothing. Require it to resolve to the
+        # same digest as the pinned SHA tag.
+        FLOATING_DIGEST=$(digest_of "docker://quay.io/submariner/${IMAGE}:${BRANCH}" || echo "")
+        if [ -z "$FLOATING_DIGEST" ]; then
+            echo "      WARN  floating tag :${BRANCH} not readable — cannot confirm freshness"
+        elif [ "$FLOATING_DIGEST" != "$PINNED_DIGEST" ]; then
+            echo "      STALE  :${BRANCH} still points elsewhere (${FLOATING_DIGEST:0:16}…)"
+            echo "             E2E preloads this tag; it has not been repointed yet."
             ALL_OK=false
         fi
     done
