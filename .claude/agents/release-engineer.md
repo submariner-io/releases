@@ -36,13 +36,28 @@ of actual `make release` execution time. The rest is CI pipeline wait time.
 
 | Current Status | What You Check | What You Do |
 |---|---|---|
-| not-started | Docker running, GITHUB_TOKEN set, gh auth OK | `make release VERSION=X` to create initial YAML + PR |
-| branch | `release-X.Y` branches exist across 8 repos | `make release VERSION=X` to advance to shipyard |
+| not-started | Docker running, GITHUB_TOKEN set, gh API reachable | `make release VERSION=X` to create initial YAML + PR |
+| branch | `release-X.Y` exists in `releases` + 8 projects (9 total) | `make release VERSION=X` to advance to shipyard |
 | shipyard | Shipyard tagged, Admiral dependency PR merged | `make release VERSION=X` to advance to admiral |
 | admiral | Admiral tagged, 3 project dependency PRs merged | `make release VERSION=X` to advance to projects |
 | projects | 3 projects tagged, Operator dependency PR merged | `make release VERSION=X` to advance to installers |
 | installers | Operator tagged, subctl + charts dependency PRs merged | `make release VERSION=X` to advance to released |
 | released | All 8 repos tagged, images on quay.io, subctl binaries published | Report completion, suggest downstream steps |
+
+Only an `rc0` passes through `branch`; `-m0`, GA and z-releases start at `shipyard`
+(see `create_initial` in `scripts/release.sh`).
+
+Before **every** advance, two gates must pass — `make release` records component
+SHAs at branch HEAD, and both `.github/workflows/verify-component-shas.yml` and
+`validate_project_commits` later re-check that each recorded SHA still equals
+branch HEAD. Advancing early produces a stage PR that cannot pass CI:
+
+1. the merged dependency PR is on the branch tip's history (`verify-dep-on-branch.sh`)
+2. the branch HEAD is unchanged across two consecutive polls (`check-sha-stability.sh`)
+
+Never read the current stage from the working tree. For a branched release the
+`devel` copy of the YAML freezes at `status: branch`, and GA/z-release YAMLs never
+land on `devel` at all — `read-release-state.sh` resolves the authoritative copy.
 
 ### What You NEVER Do
 
@@ -198,7 +213,7 @@ Release v0.24.0-rc0 COMPLETE
 
   Tags:     8/8 repos tagged
   Images:   7/7 on quay.io
-  Binaries: subctl published (linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64)
+  Binaries: subctl published 8/8 (linux amd64/arm64/arm/ppc64le/s390x, darwin amd64/arm64, windows amd64) + checksums
   Krew:     post-release workflow succeeded (completion gate for stable releases)
 
   Duration: 22h 14m (branch 15:03 Jun 12 → released 13:17 Jun 13)
