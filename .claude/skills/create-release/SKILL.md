@@ -53,6 +53,11 @@ Before executing ANY step, internalize these rules:
 5. **NEVER modify `.github/workflows/`** files — changes to CI could compromise the
    release pipeline.
 6. **NEVER store or echo credentials** — do not write tokens to files or print them.
+   `release.sh`'s `dryrun` traces the push URL, which embeds `GITHUB_TOKEN` in
+   cleartext, so every `make release` call below pipes through
+   `perl -pe 's{(https://)[^@/\s]+:[^@/\s]+@}{$1***:***@}g'`. Keep that filter on any
+   new invocation. It is a containment measure, not a fix — the leak is in
+   `scripts/release.sh` and a token that has already been printed must be rotated.
 7. **NEVER delete tags or releases** — rollback is a deliberate manual operation.
 8. **Only run `make release`** (the safe entry point) — never call internal scripts
    (`scripts/release.sh`, `scripts/do-release.sh`) directly.
@@ -317,7 +322,8 @@ fi
 
 # An already-open initiating PR is caught by the Open Stage-PR Gate above.
 echo ">>> Initiating release v${VERSION}..."
-make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
+make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG 2>&1 \
+    | perl -pe 's{(https://)[^@/\s]+:[^@/\s]+@}{$1***:***@}g'
 echo ">>> Initial release PR created. Waiting for CI + merge."
 ```
 
@@ -357,7 +363,8 @@ else
     # takes ~1 h and the stage PR cannot pass before it lands.
     "$SCRIPTS/verify-pending-images.sh" "$ORG" "$BRANCH_VAL" shipyard || exit 0
     echo ">>> All branches created. Advancing to shipyard..."
-    make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
+    make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG 2>&1 \
+    | perl -pe 's{(https://)[^@/\s]+:[^@/\s]+@}{$1***:***@}g'
 fi
 ```
 
@@ -404,7 +411,8 @@ elif [ "$READY" = true ]; then
     "$SCRIPTS/verify-pending-images.sh" "$ORG" "$BRANCH_VAL" admiral || exit 0
     if "$SCRIPTS/verify-images.sh" "$ORG" "$VERSION" "shipyard"; then
         echo ">>> Images verified. Advancing to admiral..."
-        make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
+        make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG 2>&1 \
+    | perl -pe 's{(https://)[^@/\s]+:[^@/\s]+@}{$1***:***@}g'
     else
         echo "WAITING: Shipyard images not yet on quay.io."
     fi
@@ -461,7 +469,8 @@ elif [ "$PROJECTS_READY" -eq "$PROJECTS_TOTAL" ]; then
     "$SCRIPTS/verify-pending-images.sh" "$ORG" "$BRANCH_VAL" cloud-prepare lighthouse submariner || exit 0
 
     echo ">>> All project dependency PRs merged. Advancing to projects..."
-    make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
+    make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG 2>&1 \
+    | perl -pe 's{(https://)[^@/\s]+:[^@/\s]+@}{$1***:***@}g'
 else
     echo "WAITING: Not all project dep PRs are merged onto ${BRANCH_VAL} — do NOT advance to projects."
 fi
@@ -521,7 +530,8 @@ elif [ "$READY" = true ]; then
     "$SCRIPTS/verify-pending-images.sh" "$ORG" "$BRANCH_VAL" submariner-operator || exit 0
     if "$SCRIPTS/verify-images.sh" "$ORG" "$VERSION" "projects" "$RELEASE_FILE"; then
         echo ">>> Images verified. Advancing to installers..."
-        make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
+        make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG 2>&1 \
+    | perl -pe 's{(https://)[^@/\s]+:[^@/\s]+@}{$1***:***@}g'
     else
         echo "WAITING: Project images not yet on quay.io."
     fi
@@ -586,7 +596,8 @@ elif [ "$INST_READY" -eq "$INST_TOTAL" ]; then
     "$SCRIPTS/verify-pending-images.sh" "$ORG" "$BRANCH_VAL" subctl submariner-charts || exit 0
     if "$SCRIPTS/verify-images.sh" "$ORG" "$VERSION" "installers" "$RELEASE_FILE"; then
         echo ">>> Images verified. Advancing to released..."
-        make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
+        make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG 2>&1 \
+    | perl -pe 's{(https://)[^@/\s]+:[^@/\s]+@}{$1***:***@}g'
     else
         echo "WAITING: Installer images not yet on quay.io."
     fi
