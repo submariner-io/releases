@@ -60,6 +60,7 @@ elif [ "$PR_STATE" = "OPEN" ]; then
     ALL_CHECKS=$(gh pr checks "$PR_URL" 2>/dev/null || true)
     REQUIRED_CHECKS=$(gh pr checks "$PR_URL" --required 2>/dev/null || true)
     REQUIRED_FAILING=$(printf '%s\n' "$REQUIRED_CHECKS" | awk -F'\t' '$2=="fail"' || true)
+    REQUIRED_PENDING=$(printf '%s\n' "$REQUIRED_CHECKS" | awk -F'\t' '$2=="pending"' || true)
     ADVISORY_FAILING=$(printf '%s\n' "$ALL_CHECKS" | awk -F'\t' '$2=="fail" {print $1}' \
         | grep -vxF -f <(printf '%s\n' "$REQUIRED_CHECKS" | awk -F'\t' '{print $1}') 2>/dev/null || true)
 
@@ -70,9 +71,19 @@ elif [ "$PR_STATE" = "OPEN" ]; then
             echo "WARN: PR head '${PR_HEAD}' != 'update-dependencies-${BRANCH_VAL}' — skipping approval"
         elif [ -z "$ALL_CHECKS" ]; then
             echo "WARN: No CI checks readable for ${PR_URL} — skipping approval"
+        elif [ -z "$REQUIRED_CHECKS" ]; then
+            # Absence here is ambiguous: the --required query may simply have
+            # failed. Never read "no required checks returned" as "no required
+            # checks failing" — that would approve on no CI evidence at all.
+            echo "WARN: required-check status unavailable for ${PR_URL} — skipping approval"
         elif [ -n "$REQUIRED_FAILING" ]; then
             echo "  Required CI check(s) failing — not approving:"
             printf '%s\n' "$REQUIRED_FAILING" | awk -F'\t' '{print "    " $1}'
+        elif [ -n "$REQUIRED_PENDING" ]; then
+            # An approval is durable; a pending check is not. Approving now
+            # records a review that outlives a check which may yet go red.
+            echo "  Required CI check(s) still running — not approving yet:"
+            printf '%s\n' "$REQUIRED_PENDING" | awk -F'\t' '{print "    " $1}'
         elif ! APPROVED=$(gh pr view "$PR_URL" --json reviews \
                 --jq '[.reviews[] | select(.state=="APPROVED")] | length' 2>/dev/null); then
             echo "WARN: Could not read approval state for ${PR_URL} — skipping approval"
@@ -98,7 +109,11 @@ elif [ "$PR_STATE" = "OPEN" ]; then
     # Green and approved but still open: auto-merge is armed but has not fired.
     # Both installer dependency PRs sat like this for ~2 h during 0.26.0-rc1
     # before someone merged them by hand.
-    if [ -z "$REQUIRED_FAILING" ] && [ "${PENDING:-0}" -eq 0 ]; then
+    # Only claim this when required-check status was actually readable — saying
+    # "green and approved" off an unavailable query would send the human
+    # investigating auto-merge down the wrong path.
+    if [ -n "$REQUIRED_CHECKS" ] && [ -z "$REQUIRED_FAILING" ] \
+       && [ -z "$REQUIRED_PENDING" ] && [ "${PENDING:-0}" -eq 0 ]; then
         REVIEWED=$(gh pr view "$PR_URL" --json reviews \
             --jq '[.reviews[] | select(.state=="APPROVED")] | length' 2>/dev/null || echo 0)
         if [ "${REVIEWED:-0}" -gt 0 ]; then
