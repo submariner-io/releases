@@ -752,7 +752,10 @@ fi
 - CI typically takes 20-40 minutes per repo; full release takes 20-24 hours
 - A 10-minute `/loop` interval stays under GitHub API rate limits (~72 calls/hr vs 5000/hr)
 - Transient errors: skill reports and waits, next `/loop` tick retries. Persistent failures (CI blocked, do-release failed): human intervention required.
-- Helper scripts loaded from `devel` branch via worktree at `/tmp/releases-create-release-worktree/` — the stable branches do not carry `.claude/`. Scratch state (resolved YAML, SHA checkpoints) goes in `/tmp/releases-create-release-state/`; the two paths must stay distinct
+- Helper scripts loaded from `devel` branch via worktree at
+  `/tmp/releases-create-release-worktree/` — the stable branches do not carry `.claude/`.
+  Scratch state (resolved YAML, SHA checkpoints) goes in
+  `/tmp/releases-create-release-state/`; the two paths must stay distinct
 - Not every release passes through all 6 stages. `create_initial` in `scripts/release.sh`
   only writes `status: branch` for an `rc0`; every other version (`-m0`, GA, z-release)
   starts at `shipyard`. GA and z-release YAMLs are created directly on `release-X.Y`.

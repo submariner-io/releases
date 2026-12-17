@@ -90,7 +90,7 @@ elif [ "$PR_STATE" = "OPEN" ]; then
             | awk -F'\t' '{printf "%s ", $1}')"
     fi
     if [ -n "$ADVISORY_FAILING" ]; then
-        echo "  Advisory failures (do NOT block merge): $(printf '%s ' $ADVISORY_FAILING)"
+        echo "  Advisory failures (do NOT block merge): $(printf '%s' "$ADVISORY_FAILING" | tr '\n' ' ')"
     fi
     PENDING=$(printf '%s\n' "$ALL_CHECKS" | awk -F'\t' '$2=="pending"' | wc -l | xargs)
     [ "${PENDING:-0}" -gt 0 ] && echo "  ${PENDING} check(s) still running"
