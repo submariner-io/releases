@@ -35,26 +35,63 @@ STABLE_BRANCH="release-$(echo "$VERSION" | cut -d. -f1-2)"
 
 # Only emit a body on HTTP success — on an error gh writes the response body to
 # stdout too, which would otherwise be parsed as if it were the release YAML.
+#
+# Crucially, distinguish "the file is not on this ref" from "the read failed".
+# Collapsing both to empty makes a transient API error indistinguishable from a
+# genuinely absent YAML, and the caller then reports not-started for a release
+# that is actually mid-flight. `make release` would sync, find the existing
+# YAML and *advance* it — skipping every dependency and readiness gate this
+# skill exists to enforce.
+#
+# Returns: 0 = found (body on stdout), 1 = genuinely absent, 2 = read failed.
 fetch_yaml() {
-    local ref="$1" out
+    local ref="$1" out err
+    err=$(mktemp)
     if out=$(gh api -H "Accept: application/vnd.github.raw" \
-        "repos/${ORG}/releases/contents/${FILE}?ref=${ref}" 2>/dev/null); then
+        "repos/${ORG}/releases/contents/${FILE}?ref=${ref}" 2>"$err"); then
+        rm -f "$err"
         printf '%s' "$out"
+        return 0
     fi
+    if grep -qiE 'HTTP 404|Not Found|No commit found for the ref' "$err"; then
+        rm -f "$err"
+        return 1
+    fi
+    echo "ERROR: could not read ${FILE}@${ref}: $(tr '\n' ' ' <"$err" | cut -c1-200)" >&2
+    rm -f "$err"
+    return 2
+}
+
+# Wrapper so `set -e` does not abort on the non-zero returns above.
+try_fetch() {
+    set +e
+    FETCHED=$(fetch_yaml "$1")
+    FETCH_RC=$?
+    set -e
 }
 
 YAML=""
 SOURCE=""
 
 # The stable branch, when it has the file, is always at least as advanced as devel.
-STABLE_YAML=$(fetch_yaml "$STABLE_BRANCH")
-if [ -n "$STABLE_YAML" ]; then
-    YAML="$STABLE_YAML"
+try_fetch "$STABLE_BRANCH"
+if [ "$FETCH_RC" -eq 2 ]; then
+    echo "ERROR: aborting — cannot determine release state for v${VERSION}." >&2
+    echo "       Reporting not-started on an unreadable ref would make the caller" >&2
+    echo "       re-initiate a release that may already be in flight." >&2
+    exit 1
+elif [ "$FETCH_RC" -eq 0 ] && [ -n "$FETCHED" ]; then
+    YAML="$FETCHED"
     SOURCE="$STABLE_BRANCH"
 else
-    DEVEL_YAML=$(fetch_yaml devel)
-    if [ -n "$DEVEL_YAML" ]; then
-        YAML="$DEVEL_YAML"
+    try_fetch devel
+    if [ "$FETCH_RC" -eq 2 ]; then
+        echo "ERROR: aborting — cannot determine release state for v${VERSION}." >&2
+        echo "       Reporting not-started on an unreadable ref would make the caller" >&2
+        echo "       re-initiate a release that may already be in flight." >&2
+        exit 1
+    elif [ "$FETCH_RC" -eq 0 ] && [ -n "$FETCHED" ]; then
+        YAML="$FETCHED"
         SOURCE="devel"
     fi
 fi
