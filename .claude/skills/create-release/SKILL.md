@@ -175,6 +175,44 @@ BASE_BRANCH_ARG=""
 
 ---
 
+## The Open Stage-PR Gate (applies to every advance)
+
+A stage advance is not complete when `make release` returns — it completes when the stage
+PR merges and `do-release` writes the next status. Between those two points the state file
+still reads the *previous* stage, so a poll tick re-enters the previous handler, finds its
+dependency gates still satisfied, and calls `make release` again. `create_pr` pushes with
+`-f` to the same `releasing-<version>` branch, so that second call **force-pushes over the
+open stage PR** — discarding its review approvals and restarting its CI, or worse, retargeting
+it at a newly-read set of component SHAs.
+
+This gate existed only in the `branch` handler. During 0.26 the condition arose three times
+from `shipyard` onward, each time against a stage PR that was open and already validated;
+all three were declined by hand. Evaluate it once, before any handler runs:
+
+Match on the **head branch**, not on a label: `create_pr` always pushes to
+`releasing-${VERSION}`, so that is exact. A label filter would also have to track
+whichever label stage PRs currently carry — #1534 renames it from `automated` to
+`agentic` — and a gate that silently matches nothing is worse than no gate.
+
+```bash
+OPEN_STAGE_PR=$(gh pr list --repo "${ORG}/releases" --state open \
+    --json number,url,headRefName \
+    --jq ".[] | select(.headRefName == \"releasing-${VERSION}\") | \"\(.number) \(.url)\"")
+
+if [ -n "$OPEN_STAGE_PR" ] && [ "$STATUS_ONLY" = false ]; then
+    echo "WAITING: a stage PR for ${VERSION} is already open — not advancing."
+    echo "  ${OPEN_STAGE_PR}"
+    echo "  'make release' force-pushes the release branch and would overwrite it."
+    exit 0
+fi
+```
+
+Every handler below assumes this has already run. Keep the check here rather than repeating
+it per handler: the failure mode is identical in all of them, and a per-handler copy is what
+let it go missing from five of the six in the first place.
+
+---
+
 ## State Handlers
 
 ### not-started → Initiate Release
@@ -185,14 +223,7 @@ if [ "$STATUS_ONLY" = true ]; then
     exit 0
 fi
 
-OPEN_INIT_PR=$(gh pr list --repo "${ORG}/releases" --label automated --state open \
-    --json number,title \
-    --jq ".[] | select(.title | contains(\"${VERSION}\")) | .number" | wc -l | xargs)
-if [ "${OPEN_INIT_PR:-0}" -gt 0 ]; then
-    echo "WAITING: A release PR for ${VERSION} is already open."
-    exit 0
-fi
-
+# An already-open initiating PR is caught by the Open Stage-PR Gate above.
 echo ">>> Initiating release v${VERSION}..."
 make release VERSION="${VERSION}" $BASE_BRANCH_ARG $DRY_RUN_FLAG
 echo ">>> Initial release PR created. Waiting for CI + merge."
@@ -218,12 +249,8 @@ if [ "$BRANCH_COUNT" -lt "$BRANCH_TOTAL" ]; then
     exit 0
 fi
 
-OPEN_RELEASE_PR=$(gh pr list --repo "${ORG}/releases" --label automated --state open \
-    --json number,title \
-    --jq ".[] | select(.title | contains(\"${VERSION}\")) | .number" | wc -l | xargs)
-if [ "${OPEN_RELEASE_PR:-0}" -gt 0 ]; then
-    echo "WAITING: ${OPEN_RELEASE_PR} open release PR(s) for ${VERSION} still in progress."
-elif [ "$STATUS_ONLY" = true ]; then
+# An open stage PR is caught by the Open Stage-PR Gate above.
+if [ "$STATUS_ONLY" = true ]; then
     echo "STATUS: All branches exist. Run without --status to advance to shipyard."
 else
     echo ">>> All branches created. Advancing to shipyard..."
