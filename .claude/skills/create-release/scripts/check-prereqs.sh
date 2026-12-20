@@ -18,12 +18,34 @@ if [ ! -f releases/example.yaml ]; then
 fi
 
 # 2. Verify gh can actually reach the API (do NOT print the token).
+#
 # Grepping `gh auth status` for "Logged in" is not enough: an expired GITHUB_TOKEN
 # in the environment takes precedence over a valid keyring login, so the status
 # output still shows a logged-in account while every API call returns 401.
-if ! gh api repos/"${ORG:-submariner-io}"/releases --jq '.name' >/dev/null 2>&1; then
+#
+# Probe with the credential the *release* will use, not whichever one this shell
+# happens to prefer. `gh` resolves GH_TOKEN ahead of GITHUB_TOKEN (see
+# `gh help environment`), but Dapper forwards only GITHUB_TOKEN
+# (Dockerfile.dapper DAPPER_ENV) and release.sh's `expect_env GITHUB_TOKEN`
+# requires it. With a valid GH_TOKEN and an expired GITHUB_TOKEN, a naive probe
+# reports OK here and the release then dies inside the container on
+# `gh repo view`.
+gh_probe() {
     if [ -n "${GITHUB_TOKEN:-}" ]; then
-        ERRORS+=("gh API calls are failing, and GITHUB_TOKEN is set — it likely overrides your keyring login and is expired. Run: export GITHUB_TOKEN=\$(gh auth token)")
+        env -u GH_TOKEN gh api repos/"${ORG:-submariner-io}"/releases --jq '.name'
+    else
+        gh api repos/"${ORG:-submariner-io}"/releases --jq '.name'
+    fi
+}
+
+# Recovering the stored credential has to bypass the environment: with
+# GITHUB_TOKEN set, a bare `gh auth token` hands that same expired value back.
+# shellcheck disable=SC2016  # literal text for the user to copy, not expanded here
+TOKEN_HINT='export GITHUB_TOKEN=$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth token --hostname github.com)'
+
+if ! gh_probe >/dev/null 2>&1; then
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+        ERRORS+=("GITHUB_TOKEN is set but GitHub API calls using it fail — it is likely expired. Run: ${TOKEN_HINT}")
     else
         ERRORS+=("gh CLI cannot reach the GitHub API. Run: gh auth login")
     fi
@@ -34,7 +56,7 @@ fi
 # 3. Verify GITHUB_TOKEN is set (required by make release inside Dapper; not needed for --status or --dry-run)
 if [ "$STATUS_ONLY" = false ] && [ "$DRY_RUN" = false ]; then
     if [ -z "${GITHUB_TOKEN:-}" ]; then
-        ERRORS+=("GITHUB_TOKEN not set. Run: export GITHUB_TOKEN=\$(gh auth token)")
+        ERRORS+=("GITHUB_TOKEN not set. Run: ${TOKEN_HINT}")
     else
         echo "GITHUB_TOKEN: set"
     fi
