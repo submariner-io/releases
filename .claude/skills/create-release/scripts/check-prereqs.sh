@@ -38,16 +38,26 @@ gh_probe() {
     fi
 }
 
-# Recovering the stored credential has to bypass the environment: with
-# GITHUB_TOKEN set, a bare `gh auth token` hands that same expired value back.
+# Recovering the stored credential has to bypass GITHUB_TOKEN: with it set, a
+# bare `gh auth token` hands the same expired value straight back. GH_TOKEN is
+# deliberately left in place — when it is the only credential present it is the
+# one worth copying, and unsetting it would send `gh` to a keyring login that
+# may not exist, leaving GITHUB_TOKEN empty and the next run failing identically.
 # shellcheck disable=SC2016  # literal text for the user to copy, not expanded here
-TOKEN_HINT='export GITHUB_TOKEN=$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth token --hostname github.com)'
+TOKEN_HINT='export GITHUB_TOKEN=$(env -u GITHUB_TOKEN gh auth token --hostname github.com)'
 
-if ! gh_probe >/dev/null 2>&1; then
-    if [ -n "${GITHUB_TOKEN:-}" ]; then
-        ERRORS+=("GITHUB_TOKEN is set but GitHub API calls using it fail — it is likely expired. Run: ${TOKEN_HINT}")
+# Only a rejected credential justifies the token hint. A 404 from a mistyped ORG,
+# a missing scope, or no network all fail the probe too, and pointing those at a
+# token refresh sends the user after the wrong problem — so report what gh said.
+if ! PROBE_ERR=$(gh_probe 2>&1 >/dev/null); then
+    if grep -qE '\(HTTP 401\)|Bad credentials' <<<"$PROBE_ERR"; then
+        if [ -n "${GITHUB_TOKEN:-}" ]; then
+            ERRORS+=("GITHUB_TOKEN is set but GitHub rejected it — it is likely expired. Run: ${TOKEN_HINT}")
+        else
+            ERRORS+=("GitHub rejected the stored credential. Run: gh auth login")
+        fi
     else
-        ERRORS+=("gh CLI cannot reach the GitHub API. Run: gh auth login")
+        ERRORS+=("gh cannot reach the GitHub API: ${PROBE_ERR%%$'\n'*}")
     fi
 else
     echo "gh auth: OK"
